@@ -164,12 +164,25 @@ function searchScreen(body, sh, ctx) {
   setHTML(
     body,
     html`${mealChips(ctx.mealId)}
+      <div class="sec-h sec-first">手動輸入</div>
+      <div class="form quick-manual">
+        <div class="field"><input class="wide" name="name" type="text" placeholder="名稱，例如：超商雞胸肉" autocomplete="off" aria-label="名稱"></div>
+        <div class="field"><label for="qm-kcal">熱量</label><input id="qm-kcal" name="kcal" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">大卡</span></div>
+        <div class="field"><label for="qm-p">蛋白質</label><input id="qm-p" name="protein" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
+        <div class="field"><label for="qm-c">碳水</label><input id="qm-c" name="carb" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
+      </div>
+      <div class="qm-actions">
+        <button type="button" class="link" data-manual-more>更多選項（份量、存成常吃）</button>
+        <button type="button" class="btn-primary" data-quick-manual>加入</button>
+      </div>
+      <div class="sec-h sec-first">或搜尋食物</div>
       <div class="search">${icon('search')}<input type="search" name="q" placeholder="搜尋食物，例如：白飯、雞蛋" value="${ctx.query}" enterkeyhint="search" autocomplete="off" aria-label="搜尋食物"></div>
       <div data-results></div>`,
   );
   bindSegmented(body, (seg, v) => {
     if (seg === 'meal') ctx.mealId = v;
   });
+  bindQuickManual(body, sh, ctx);
   const input = body.querySelector('[name=q]');
   const results = body.querySelector('[data-results]');
   const update = () => {
@@ -223,9 +236,7 @@ function renderResults(root, sh, ctx) {
     html`${favs.length ? html`<div class="sec-h">常吃</div><ul class="list">${favs.map((f, i) => foodRow(f, 'fav', i))}</ul>` : ''}
       ${recents.length ? html`<div class="sec-h">最近吃過</div><ul class="list">${recents.map((f, i) => foodRow(f, 'recent', i))}</ul>` : ''}
       ${!q && !favs.length && !recents.length ? html`<p class="field-note">搜尋食物，或手動輸入營養標示上的數字。在份量畫面打開「加入常吃」，下次就能一鍵記錄。</p>` : ''}
-      ${dbPart}
-      <div class="sec-h"></div>
-      <div class="list"><button type="button" class="row add" data-manual>${icon('plus')}<span class="grow">手動輸入</span></button></div>`,
+      ${dbPart}`,
   );
 
   root.onclick = (e) => {
@@ -252,6 +263,41 @@ function renderResults(root, sh, ctx) {
   root.onkeydown = (e) => {
     if (e.key === 'Enter' && e.target.matches('[data-pick]')) e.target.click();
   };
+}
+
+/** 新增食物頁最上方的手動輸入：填名稱與熱量就能直接加入 */
+function bindQuickManual(body, sh, ctx) {
+  const box = body.querySelector('.quick-manual');
+  const read = () => ({
+    name: box.querySelector('[name=name]').value.trim(),
+    kcal: readNum(box, 'kcal'),
+    protein: readNum(box, 'protein'),
+    carb: readNum(box, 'carb'),
+  });
+  body.querySelector('[data-manual-more]').addEventListener('click', () => {
+    const v = read();
+    const num = (x) => (x == null || Number.isNaN(x) ? null : x);
+    sh.render((b) => manualScreen(b, sh, ctx, { name: v.name, kcal: num(v.kcal), protein: num(v.protein), carb: num(v.carb) }));
+  });
+  body.querySelector('[data-quick-manual]').addEventListener('click', async () => {
+    const v = read();
+    const n = { kcal: v.kcal, protein: v.protein ?? 0, carb: v.carb ?? 0 };
+    const r = V.checkNutrients(n);
+    if (!v.name) r.errors.name = '請輸入名稱';
+    showErrors(box, r.errors, ['name', 'kcal', 'protein', 'carb']);
+    if (!r.ok()) return;
+    if (!(await confirmWarnings(r.warnings))) return;
+    const item = { name: v.name, grams: null, servings: null, kcal: Math.round(n.kcal), protein: round1(n.protein), carb: round1(n.carb), per100: null, base: null };
+    const log = addFoodLog({ date: ctx.date, mealId: ctx.mealId, item });
+    ctx.added++;
+    undoableAdded(log);
+    sh.render((b) => searchScreen(b, sh, ctx));
+  });
+  // 開始修改欄位時，清掉該欄的錯誤提示
+  box.addEventListener('input', (e) => fieldError(e.target, null));
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('input')) body.querySelector('[data-quick-manual]').click();
+  });
 }
 
 /** 常吃／最近吃過 → 份量畫面的資料 */

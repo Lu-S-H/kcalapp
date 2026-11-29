@@ -14,6 +14,12 @@ export function currentDate() {
   return viewDate;
 }
 
+/** 從其他畫面跳到「今天」頁的某一天 */
+export function showDate(d) {
+  setDate(d);
+  location.hash = 'today';
+}
+
 function setDate(d) {
   const today = todayStr();
   viewDate = d > today ? today : d;

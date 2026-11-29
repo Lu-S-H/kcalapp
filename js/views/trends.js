@@ -1,9 +1,12 @@
 import { state } from '../store.js';
-import { countsForStats, dailySeries, recentWeeks, weightSeries } from '../calc.js';
+import { countsForStats, dailySeries, exercisesOn, foodsOn, intakeOn, isMarkedPartial, recentWeeks, weightSeries } from '../calc.js';
 import { barChart, legendHTML, lineChart } from '../charts.js';
 import { KCAL_PER_KG } from '../config.js';
-import { addDays, fmt, fmtSigned, formatShortDate, html, setHTML, todayStr, weekStart } from '../util.js';
-import { bindSegmented } from '../ui.js';
+import { addDays, fmt, fmt1, fmtSigned, formatDateLong, formatShortDate, html, setHTML, todayStr, weekStart } from '../util.js';
+import { bindSegmented, openSheet } from '../ui.js';
+import { icon } from '../icons.js';
+import { activeMeals, mealName } from './add.js';
+import { showDate } from './today.js';
 
 const RANGES = {
   '1m': { label: '1 個月', days: 30, group: 'day', groupLabel: '每日' },
@@ -219,6 +222,109 @@ function drawBodyComp(el, key, name, unit) {
   });
 }
 
+// ---------- 日期表（月曆熱度圖） ----------
+// 顏色依當天攝取熱量的絕對值分級：每 200 大卡一級，2,200 以上最深。
+const CAL_STEP = 200;
+const CAL_LEVELS = 12;
+let calMonth = null; // 'YYYY-MM'
+
+function calLevel(kcal) {
+  if (!kcal) return 0;
+  return Math.min(CAL_LEVELS, Math.floor(kcal / CAL_STEP) + 1);
+}
+
+function monthAdd(ym, n) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function calendarCard(today) {
+  const ym = calMonth || today.slice(0, 7);
+  const first = `${ym}-01`;
+  const lead = (new Date(first + 'T00:00:00').getDay() + 6) % 7; // 星期一開始
+  const days = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate();
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(html`<div class="cal-cell blank"></div>`);
+  let logged = 0;
+  let sum = 0;
+  for (let d = 1; d <= days; d++) {
+    const date = `${ym}-${String(d).padStart(2, '0')}`;
+    const has = foodsOn(state, date).length > 0;
+    const kcal = has ? intakeOn(state, date).kcal : 0;
+    if (has && date < today) {
+      logged++;
+      sum += kcal;
+    }
+    const future = date > today;
+    const lv = has ? calLevel(kcal) : 0;
+    const cls = ['cal-cell', `lv${lv}`, date === today ? 'today' : '', future ? 'future' : '', has && isMarkedPartial(state, date) ? 'partial' : ''].join(' ');
+    const label = `${formatDateLong(date)}${has ? `，攝取 ${fmt(kcal)} 大卡` : '，沒有紀錄'}`;
+    cells.push(
+      future
+        ? html`<div class="${cls}"><span class="cal-d">${d}</span></div>`
+        : html`<button type="button" class="${cls}" data-cal-day="${date}" aria-label="${label}"><span class="cal-d">${d}</span>${has ? html`<span class="cal-k">${Math.round(kcal)}</span>` : ''}</button>`,
+    );
+  }
+  const isCur = ym >= today.slice(0, 7);
+  const swatches = Array.from({ length: CAL_LEVELS }, (_, i) => html`<i class="lv${i + 1}"></i>`);
+  return html`<div class="card cal-card">
+    <div class="cal-head">
+      <button type="button" class="icon-btn" data-cal="prev" aria-label="上個月">${icon('chevronLeft')}</button>
+      <b>${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月</b>
+      <button type="button" class="icon-btn" data-cal="next" aria-label="下個月" ${isCur ? 'disabled' : ''}>${icon('chevronRight')}</button>
+    </div>
+    <div class="cal-grid cal-week">${['一', '二', '三', '四', '五', '六', '日'].map((w) => html`<div>${w}</div>`)}</div>
+    <div class="cal-grid">${cells}</div>
+    <div class="cal-foot">
+      <span class="note">${logged ? `記錄 ${logged} 天 · 平均 ${fmt(sum / logged)} 大卡` : '這個月還沒有飲食紀錄'}</span>
+      <span class="cal-legend note">0 ${swatches} ${fmt(CAL_STEP * (CAL_LEVELS - 1))}+</span>
+    </div>
+  </div>`;
+}
+
+function openDaySheet(date) {
+  const foods = foodsOn(state, date);
+  const ex = exercisesOn(state, date);
+  const total = intakeOn(state, date);
+  const meals = [...activeMeals()];
+  for (const f of foods) if (!meals.some((m) => m.id === f.mealId)) meals.push({ id: f.mealId, name: mealName(f.mealId) });
+  const sheet = openSheet({
+    title: formatDateLong(date),
+    left: { label: '關閉', onClick: () => sheet.close() },
+    render(body) {
+      setHTML(
+        body,
+        html`${foods.length
+            ? html`<div class="card">
+                <div class="card-label">當天攝取</div>
+                <div class="mid">${fmt(total.kcal)}<small>大卡</small></div>
+                <div class="sub">蛋白質 ${fmt(total.protein)} g · 碳水 ${fmt(total.carb)} g${isMarkedPartial(state, date) ? ' · 只記了一部分' : ''}</div>
+              </div>`
+            : html`<div class="card"><p class="note" style="margin:0">這天沒有飲食紀錄。</p></div>`}
+          ${meals
+            .map((m) => ({ m, items: foods.filter((f) => f.mealId === m.id) }))
+            .filter((x) => x.items.length)
+            .map(
+              ({ m, items }) => html`<div class="meal-h"><h3>${m.name}</h3><span class="num">${fmt(items.reduce((t, f) => t + f.kcal, 0))} 大卡</span></div>
+                <ul class="list">${items.map(
+                  (f) => html`<li><div class="row"><div class="grow"><div class="title">${f.name}</div><div class="detail">${f.grams ? `${fmt1(f.grams)} g · ` : ''}蛋白質 ${fmt1(f.protein)} · 碳水 ${fmt1(f.carb)}</div></div><span class="value strong">${fmt(f.kcal)}</span></div></li>`,
+                )}</ul>`,
+            )}
+          ${ex.length
+            ? html`<div class="meal-h"><h3>運動</h3><span class="num">${fmt(ex.reduce((t, e) => t + e.kcal, 0))} 大卡</span></div>
+              <ul class="list">${ex.map((e) => html`<li><div class="row"><div class="grow"><div class="title">${e.name}</div><div class="detail">${fmt(e.minutes)} 分鐘</div></div><span class="value strong">${fmt(e.kcal)}</span></div></li>`)}</ul>`
+            : ''}
+          <div class="actions"><button type="button" class="btn-secondary" data-goto>到這一天新增或編輯</button></div>`,
+      );
+      body.querySelector('[data-goto]').addEventListener('click', () => {
+        sheet.close();
+        showDate(date);
+      });
+    },
+  });
+}
+
 export function renderTrends(main) {
   const today = todayStr();
   const to = addDays(today, -1); // 今天還沒結束，不列入
@@ -229,6 +335,7 @@ export function renderTrends(main) {
   setHTML(
     main,
     html`<div class="page-head"><h1 class="page-title">趨勢</h1></div>
+      ${calendarCard(today)}
       <div class="seg-wrap"><div class="seg" data-seg="range" role="group" aria-label="期間">
         ${Object.entries(RANGES).map(([k, r]) => html`<button type="button" data-v="${k}" class="${k === range ? 'on' : ''}" aria-pressed="${k === range}">${r.label}</button>`)}
       </div></div>
@@ -261,6 +368,14 @@ export function renderTrends(main) {
       renderTrends(main);
     }
   });
-  main.onclick = null;
+  main.onclick = (e) => {
+    const nav = e.target.closest('[data-cal]');
+    if (nav) {
+      calMonth = monthAdd(calMonth || today.slice(0, 7), nav.dataset.cal === 'prev' ? -1 : 1);
+      return renderTrends(main);
+    }
+    const day = e.target.closest('[data-cal-day]');
+    if (day) openDaySheet(day.dataset.calDay);
+  };
   main.onchange = null;
 }
