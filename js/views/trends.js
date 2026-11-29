@@ -223,14 +223,17 @@ function drawBodyComp(el, key, name, unit) {
 }
 
 // ---------- 日期表（月曆熱度圖） ----------
-// 顏色依當天攝取熱量的絕對值分級：每 200 大卡一級，2,200 以上最深。
+// 顏色依當天攝取熱量的絕對值分級：1,400 以下最淺，之後每 200 大卡一級，3,400 以上最深（共 12 級）。
+const CAL_MIN = 1400;
 const CAL_STEP = 200;
 const CAL_LEVELS = 12;
+const CAL_MAX = CAL_MIN + CAL_STEP * (CAL_LEVELS - 2); // 3,400
 let calMonth = null; // 'YYYY-MM'
 
 function calLevel(kcal) {
   if (!kcal) return 0;
-  return Math.min(CAL_LEVELS, Math.floor(kcal / CAL_STEP) + 1);
+  if (kcal < CAL_MIN) return 1;
+  return Math.min(CAL_LEVELS, Math.floor((kcal - CAL_MIN) / CAL_STEP) + 2);
 }
 
 function monthAdd(ym, n) {
@@ -278,7 +281,7 @@ function calendarCard(today) {
     <div class="cal-grid">${cells}</div>
     <div class="cal-foot">
       <span class="note">${logged ? `記錄 ${logged} 天 · 平均 ${fmt(sum / logged)} 大卡` : '這個月還沒有飲食紀錄'}</span>
-      <span class="cal-legend note">0 ${swatches} ${fmt(CAL_STEP * (CAL_LEVELS - 1))}+</span>
+      <span class="cal-legend note">${fmt(CAL_MIN)} 以下 ${swatches} ${fmt(CAL_MAX)}+</span>
     </div>
   </div>`;
 }
