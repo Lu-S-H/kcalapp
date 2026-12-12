@@ -60,7 +60,7 @@ function dateField(date) {
 }
 
 // ---------- 新增選單（中間的 ＋） ----------
-export function openAddMenu(date) {
+export function openAddMenu(date = todayStr()) {
   const items = [
     { key: 'food', label: '食物', icon: 'food' },
     { key: 'exercise', label: '運動', icon: 'exercise' },

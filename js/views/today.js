@@ -33,7 +33,7 @@ function pct(v, target) {
 
 function balanceCard(s, isToday) {
   if (!s.tdee) {
-    return html`<div class="card">
+    return html`<div class="card hero-card">
       <div class="card-label">赤字／盈餘</div>
       <p style="margin: var(--s2) 0 0">需要體重資料才能計算每日消耗。</p>
       <button type="button" class="link strong" style="padding:0" data-act="weight">記錄體重</button>
@@ -51,7 +51,7 @@ function balanceCard(s, isToday) {
       : html`<div class="card-label">${s.balance >= 0 ? '盈餘' : '赤字'}</div>
           <div class="hero ${s.balance >= 0 ? 'surplus' : 'deficit'}">${fmtSigned(s.balance)}<small>大卡</small></div>
           <div class="sub">攝取 ${fmt(s.intake.kcal)} − 每日消耗 ${fmt(s.tdee.value)}${s.tdee.exercise ? `（含運動 ${fmt(s.tdee.exercise)}）` : ''}</div>`;
-  return html`<div class="card">
+  return html`<div class="card hero-card">
     ${head}
     <div class="target-line">
       <span>目標：${PHASE_TYPES[phase.type]?.label || '自訂'} ${offsetText}</span>
