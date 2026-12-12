@@ -86,7 +86,7 @@ function drawWeight(el, from, to) {
     dots: !dense,
     aria: '體重趨勢圖',
     legend: legendHTML([
-      ...(dense ? [] : [['', 'background:var(--muted);border-radius:50%', '每次量測']]),
+      ...(dense ? [] : [['', 'background:var(--chart-dot);border-radius:50%', '每次量測']]),
       ['line', 'background:var(--primary)', '7 日平均'],
     ]),
     table: tableFor(['日期', '體重', '7 日平均'], [...pts].reverse().map((p) => [formatShortDate(p.date), fmt(p.kg, 1), fmt(p.avg7, 1)])),

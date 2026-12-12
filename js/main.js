@@ -33,7 +33,7 @@ function currentTab() {
 function renderTabbar() {
   const cur = currentTab();
   const tab = (k) =>
-    html`<button type="button" class="tab" data-tab="${k}" ${k === cur ? 'aria-current="page"' : ''}>${icon(TABS[k].icon)}<span>${TABS[k].label}</span></button>`;
+    html`<button type="button" class="tab" data-tab="${k}" aria-current="${k === cur ? 'page' : 'false'}">${icon(TABS[k].icon)}<span>${TABS[k].label}</span></button>`;
   setHTML(
     tabbarEl,
     html`${tab('today')}${tab('trends')}
