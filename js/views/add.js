@@ -6,7 +6,7 @@ import { EXERCISE_GROUPS, estimateKcal, exerciseType } from '../exercises.js';
 import { loadFoods, foodsReady, scale, searchFoods } from '../foods.js';
 import { icon } from '../icons.js';
 import { bindSegmented, confirmWarnings, fieldError, openSheet, toast } from '../ui.js';
-import { fmt, fmt1, formatDateLong, html, parseNum, round1, setHTML, todayStr, uid } from '../util.js';
+import { addDays, diffDays, esc, fmt, fmt1, formatDateLong, html, parseNum, raw, round1, setHTML, todayStr, uid } from '../util.js';
 import * as V from '../validate.js';
 
 // ---------- 共用 ----------
@@ -147,7 +147,8 @@ function undoableAdded(log) {
 }
 
 export function openFoodSheet({ date, mealId }) {
-  const ctx = { date, mealId: mealId || guessMeal(), query: '', added: 0 };
+  // sel：標籤牆上已選取、還沒加入的項目（key → { src, item }）
+  const ctx = { date, mealId: mealId || guessMeal(), query: '', added: 0, sel: new Map(), manualOpen: false };
   const sheet = openSheet({ title: '新增食物', render: (body, sh) => searchScreen(body, sh, ctx) });
   return sheet;
 }
@@ -161,111 +162,347 @@ function setSearchHeader(sh, ctx) {
 
 function searchScreen(body, sh, ctx) {
   setSearchHeader(sh, ctx);
+  ctx.stats = favStats();
   setHTML(
     body,
     html`${mealChips(ctx.mealId)}
-      <div class="sec-h sec-first">手動輸入</div>
-      <div class="form quick-manual">
-        <div class="field"><input class="wide" name="name" type="text" placeholder="名稱，例如：超商雞胸肉" autocomplete="off" aria-label="名稱"></div>
-        <div class="field"><label for="qm-kcal">熱量</label><input id="qm-kcal" name="kcal" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">大卡</span></div>
-        <div class="field"><label for="qm-p">蛋白質</label><input id="qm-p" name="protein" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
-        <div class="field"><label for="qm-c">碳水</label><input id="qm-c" name="carb" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
+      <div class="search omni">${icon('search')}<input type="search" name="q" placeholder="搜尋常吃、食物資料庫" value="${ctx.query}" enterkeyhint="search" autocomplete="off" aria-label="搜尋食物">
+        <button type="button" class="omni-clear" data-clear aria-label="清除搜尋" ${ctx.query ? '' : 'hidden'}>${icon('close')}</button>
+        <button type="button" class="omni-manual" data-manual-toggle aria-expanded="${ctx.manualOpen}">${icon('pencil')}手動輸入</button>
       </div>
-      <div class="qm-actions">
-        <button type="button" class="link" data-manual-more>更多選項（份量、存成常吃）</button>
-        <button type="button" class="btn-primary" data-quick-manual>加入</button>
+      <div class="manual-box" data-manual-box ${ctx.manualOpen ? '' : 'hidden'}>
+        <div class="form quick-manual">
+          <div class="field"><input class="wide" name="name" type="text" placeholder="名稱，例如：超商雞胸肉" value="${ctx.query.trim()}" autocomplete="off" aria-label="名稱"></div>
+          <div class="field"><label for="qm-kcal">熱量</label><input id="qm-kcal" name="kcal" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">大卡</span></div>
+          <div class="field"><label for="qm-p">蛋白質</label><input id="qm-p" name="protein" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
+          <div class="field"><label for="qm-c">碳水</label><input id="qm-c" name="carb" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">g</span></div>
+        </div>
+        <div class="qm-actions">
+          <button type="button" class="link" data-manual-more>更多選項（份量、存成常吃）</button>
+          <button type="button" class="btn-primary" data-quick-manual>加入</button>
+        </div>
       </div>
-      <div class="sec-h sec-first">或搜尋食物</div>
-      <div class="search">${icon('search')}<input type="search" name="q" placeholder="搜尋食物，例如：白飯、雞蛋" value="${ctx.query}" enterkeyhint="search" autocomplete="off" aria-label="搜尋食物"></div>
-      <div data-results></div>`,
+      <div data-results></div>
+      <div class="basket-space" data-basket-space hidden></div>
+      <div class="basket" data-basket hidden></div>`,
   );
-  bindSegmented(body, (seg, v) => {
-    if (seg === 'meal') ctx.mealId = v;
-  });
-  bindQuickManual(body, sh, ctx);
   const input = body.querySelector('[name=q]');
   const results = body.querySelector('[data-results]');
+  const clear = body.querySelector('[data-clear]');
+  const refresh = () => renderResults(results, ctx);
+  ctx.refresh = refresh;
+
+  bindSegmented(body, (seg, v) => {
+    if (seg !== 'meal') return;
+    ctx.mealId = v;
+    withFlip(results, refresh);
+    renderBasket(body, ctx);
+  });
+  bindQuickManual(body, sh, ctx);
+  bindResults(results, body, sh, ctx);
+
   const update = () => {
     ctx.query = input.value;
-    renderResults(results, sh, ctx);
+    clear.hidden = !ctx.query;
+    if (ctx.manualOpen) body.querySelector('.quick-manual [name=name]').value = ctx.query.trim();
+    refresh();
   };
   input.addEventListener('input', update);
-  update();
-  if (!foodsReady()) loadFoods().then(update, update);
+  clear.addEventListener('click', () => {
+    input.value = '';
+    update();
+    input.focus();
+  });
+  body.querySelector('[data-manual-toggle]').addEventListener('click', () => setManualOpen(body, ctx, !ctx.manualOpen));
+  body.querySelector('[data-basket]').addEventListener('click', (e) => {
+    if (e.target.closest('[data-basket-clear]')) {
+      ctx.sel.clear();
+      refresh();
+      renderBasket(body, ctx);
+    }
+    if (e.target.closest('[data-basket-add]')) commitSelection(results, body, sh, ctx);
+  });
+  refresh();
+  renderBasket(body, ctx);
+  if (!foodsReady()) loadFoods().then(refresh, refresh);
 }
 
-function foodRow(x, kind, i) {
-  const per = x.per100 ? `${amountText(x)} · ` : x.servings ? `${amountText(x)} · ` : x.grams ? `${fmt1(x.grams)} g · ` : '';
-  return html`<li><div class="row tap" data-pick="${kind}" data-i="${i}" role="button" tabindex="0">
-    <div class="grow"><div class="title">${x.name}</div><div class="detail">${per}${macroLine(x)}</div></div>
-    <span class="value strong">${fmt(x.kcal)}</span>
-    <button type="button" class="icon-btn" data-quick="${kind}" data-i="${i}" aria-label="直接加入 ${x.name}">${icon('plusCircle')}</button>
-  </div></li>`;
+function setManualOpen(body, ctx, open) {
+  ctx.manualOpen = open;
+  body.querySelector('[data-manual-box]').hidden = !open;
+  body.querySelector('[data-manual-toggle]').setAttribute('aria-expanded', String(open));
+  ctx.refresh();
+  if (!open) return;
+  const name = body.querySelector('.quick-manual [name=name]');
+  if (ctx.query.trim()) name.value = ctx.query.trim();
+  (name.value ? body.querySelector('.quick-manual [name=kcal]') : name).focus();
 }
 
-function dbRow(f, i) {
+// ---------- 常吃標籤牆 ----------
+/** 比對常吃與紀錄用的 key（與 favoriteFor 的判斷一致） */
+function favKey(name, per100) {
+  return per100 ? `${name}|${per100.kcal}|${per100.protein}` : `${name}|`;
+}
+
+/** 近 60 天每個食物在各餐次吃過幾次、最後一次是哪天 */
+function favStats() {
+  const since = addDays(todayStr(), -60);
+  const map = new Map();
+  for (const l of state.foodLogs) {
+    if (l.date < since) continue;
+    const k = favKey(l.name, l.per100);
+    let s = map.get(k);
+    if (!s) map.set(k, (s = { byMeal: {}, total: 0, last: '' }));
+    s.byMeal[l.mealId] = (s.byMeal[l.mealId] || 0) + 1;
+    s.total++;
+    if (l.date > s.last) s.last = l.date;
+  }
+  return map;
+}
+
+/** 排序分數：這一餐吃過的次數為主，其他餐次與最近程度為輔 */
+function favScore(f, stats, mealId) {
+  const s = stats.get(favKey(f.name, f.per100));
+  const here = s?.byMeal[mealId] || 0;
+  const other = (s?.total || 0) - here;
+  const used = (f.lastUsedAt || '').slice(0, 10);
+  const last = [s?.last || '', used].sort().pop();
+  const days = last ? Math.max(0, diffDays(last, todayStr())) : 999;
+  return here + other * 0.15 + 3 / (1 + days);
+}
+
+function searchTerms(q) {
+  return q.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchTerms(x, terms) {
+  if (!terms.length) return true;
+  const hay = `${x.name} ${amountText(x)}`.toLowerCase();
+  return terms.every((t) => hay.includes(t));
+}
+
+/** 把名稱中符合搜尋字的部分加上 <mark> */
+function highlight(name, terms) {
+  if (!terms.length) return name;
+  const lower = name.toLowerCase();
+  const on = new Array(name.length).fill(false);
+  for (const t of terms) for (let i = lower.indexOf(t); i >= 0; i = lower.indexOf(t, i + 1)) on.fill(true, i, i + t.length);
+  let out = '';
+  let open = false;
+  for (let i = 0; i < name.length; i++) {
+    if (on[i] !== open) {
+      out += on[i] ? '<mark>' : '</mark>';
+      open = on[i];
+    }
+    out += esc(name[i]);
+  }
+  return raw(out + (open ? '</mark>' : ''));
+}
+
+const recentKey = (r) => `r:${r.name}|${r.kcal}`;
+
+function pill(x, key, ctx, terms, opts = {}) {
+  const sel = ctx.sel.get(key);
+  const changed = sel && sel.item.kcal !== x.kcal;
+  const amt = changed ? amountText(sel.item) : opts.showAmount ? amountText(x) : '';
+  return html`<button type="button" class="pill${opts.recent ? ' recent' : ''}${sel ? ' on' : ''}" data-key="${key}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? icon('check', 'p-check') : ''}<span class="p-name">${highlight(x.name, terms)}${amt ? html` <span class="p-amt">${amt}</span>` : ''}</span><span class="p-kcal">${fmt(sel ? sel.item.kcal : x.kcal)}</span></button>`;
+}
+
+function dbRow(f, i, terms) {
   return html`<li><button type="button" class="row" data-pick="db" data-i="${i}">
-    <div class="grow"><div class="title">${f.name}</div><div class="detail">每 100 g · ${fmt(f.per100.kcal)} 大卡 · ${macroLine(f.per100)}</div></div>
+    <div class="grow"><div class="title">${highlight(f.name, terms)}</div><div class="detail">每 100 g · ${fmt(f.per100.kcal)} 大卡 · ${macroLine(f.per100)}</div></div>
     ${icon('chevronRight', 'chev')}
   </button></li>`;
 }
 
-function renderResults(root, sh, ctx) {
+function renderResults(root, ctx) {
   const q = ctx.query.trim();
-  let favs;
-  let recents = [];
-  let db = [];
-  if (!q) {
-    favs = [...state.favorites].sort((a, b) => ((a.lastUsedAt || '') < (b.lastUsedAt || '') ? 1 : -1));
-    recents = recentFoods();
-  } else {
-    favs = state.favorites.filter((f) => f.name.toLowerCase().includes(q.toLowerCase()));
-    db = searchFoods(q);
-  }
-  ctx.lists = { fav: favs, recent: recents, db };
+  const terms = searchTerms(q);
+  const all = state.favorites;
+  const names = all.map((f) => f.name);
+  const dup = new Set(names.filter((n, i) => names.indexOf(n) !== i));
+  const stats = ctx.stats || favStats();
+  const favs = all
+    .filter((f) => matchTerms(f, terms))
+    .map((f) => ({ f, s: favScore(f, stats, ctx.mealId) }))
+    .sort((a, b) => b.s - a.s || a.f.name.localeCompare(b.f.name, 'zh-Hant'))
+    .map((x) => x.f);
+  const recents = recentFoods().filter((r) => matchTerms(r, terms));
+  const db = q && foodsReady() ? searchFoods(q) : [];
+  ctx.byKey = new Map([...favs.map((f) => [`f:${f.id}`, f]), ...recents.map((r) => [recentKey(r), r])]);
+  ctx.db = db;
 
   let dbPart = '';
   if (q) {
     if (!foodsReady()) dbPart = html`<p class="note" style="padding: 0 var(--s4)">載入食物資料庫中…</p>`;
-    else if (!db.length && !favs.length) dbPart = html`<p class="note" style="padding: 0 var(--s4)">找不到相符的食物。</p>`;
-    else if (db.length) dbPart = html`<div class="sec-h">食物資料庫</div><ul class="list">${db.map((f, i) => dbRow(f, i))}</ul>`;
+    else if (db.length) dbPart = html`<div class="sec-h">食物資料庫</div><ul class="list">${db.map((f, i) => dbRow(f, i, terms))}</ul>`;
+    else if (!favs.length && !recents.length) dbPart = html`<p class="note" style="padding: 0 var(--s4)">找不到相符的食物。</p>`;
   }
+  const meal = mealName(ctx.mealId);
 
   setHTML(
     root,
-    html`${favs.length ? html`<div class="sec-h">常吃</div><ul class="list">${favs.map((f, i) => foodRow(f, 'fav', i))}</ul>` : ''}
-      ${recents.length ? html`<div class="sec-h">最近吃過</div><ul class="list">${recents.map((f, i) => foodRow(f, 'recent', i))}</ul>` : ''}
-      ${!q && !favs.length && !recents.length ? html`<p class="field-note">搜尋食物，或手動輸入營養標示上的數字。在份量畫面打開「加入常吃」，下次就能一鍵記錄。</p>` : ''}
-      ${dbPart}`,
+    html`${favs.length
+        ? html`<div class="sec-h"><span>常吃<span class="sec-count">${q ? `${favs.length}/${all.length}` : all.length}</span></span>${q ? '' : html`<span>依${meal}常吃排序</span>`}</div>
+          <div class="wall">${favs.map((f) => pill(f, `f:${f.id}`, ctx, terms, { showAmount: dup.has(f.name) }))}</div>`
+        : ''}
+      ${recents.length ? html`<div class="sec-h">最近吃過</div><div class="wall">${recents.map((r) => pill(r, recentKey(r), ctx, terms, { recent: true }))}</div>` : ''}
+      ${!q && (favs.length || recents.length) ? html`<p class="wall-hint">點一下選取（可以一次選好幾項）· 長按調整份量</p>` : ''}
+      ${!q && !favs.length && !recents.length ? html`<p class="field-note">搜尋食物，或按「手動輸入」填營養標示上的數字。在份量畫面打開「加入常吃」，下次就能一鍵選取。</p>` : ''}
+      ${dbPart}
+      ${q && !ctx.manualOpen ? html`<div class="sec-h"></div><div class="list"><button type="button" class="row add" data-manual-q>${icon('pencil', 'accent')}<span class="grow">找不到？手動輸入「${q}」</span>${icon('chevronRight', 'chev')}</button></div>` : ''}`,
   );
-
-  root.onclick = (e) => {
-    const quick = e.target.closest('[data-quick]');
-    if (quick) {
-      e.stopPropagation();
-      const item = ctx.lists[quick.dataset.quick][Number(quick.dataset.i)];
-      quickAdd(item, ctx, sh);
-      return;
-    }
-    const pick = e.target.closest('[data-pick]');
-    if (pick) {
-      const item = ctx.lists[pick.dataset.pick][Number(pick.dataset.i)];
-      if (pick.dataset.pick === 'db') {
-        const grams = item.unitGrams || 100;
-        sh.render((b) => amountScreen(b, sh, ctx, { name: item.name, per100: item.per100, unitGrams: item.unitGrams, grams }));
-      } else {
-        sh.render((b) => amountScreen(b, sh, ctx, fromSaved(item)));
-      }
-      return;
-    }
-    if (e.target.closest('[data-manual]')) sh.render((b) => manualScreen(b, sh, ctx, {}));
-  };
-  root.onkeydown = (e) => {
-    if (e.key === 'Enter' && e.target.matches('[data-pick]')) e.target.click();
-  };
 }
 
-/** 新增食物頁最上方的手動輸入：填名稱與熱量就能直接加入 */
+/** 切換餐次或加入後重新排序時，讓標籤滑到新位置 */
+function withFlip(root, fn) {
+  const before = new Map();
+  root.querySelectorAll('.pill').forEach((el) => before.set(el.dataset.key, el.getBoundingClientRect()));
+  fn();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !Element.prototype.animate) return;
+  root.querySelectorAll('.pill').forEach((el) => {
+    const a = before.get(el.dataset.key);
+    if (!a) return;
+    const b = el.getBoundingClientRect();
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    if (dx || dy) el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+  });
+}
+
+function toggleSel(key, root, body, ctx) {
+  if (ctx.sel.has(key)) ctx.sel.delete(key);
+  else {
+    const src = ctx.byKey.get(key);
+    if (!src) return;
+    ctx.sel.set(key, { src, item: savedToItem(src) });
+  }
+  renderResults(root, ctx);
+  renderBasket(body, ctx);
+}
+
+function renderBasket(body, ctx) {
+  const el = body.querySelector('[data-basket]');
+  if (!el) return;
+  const items = [...ctx.sel.values()];
+  el.hidden = !items.length;
+  body.querySelector('[data-basket-space]').hidden = !items.length;
+  if (!items.length) return;
+  const kcal = items.reduce((a, s) => a + s.item.kcal, 0);
+  setHTML(
+    el,
+    html`<div class="grow"><b>已選 ${items.length} 項 · ${fmt(kcal)} 大卡</b><div class="note">${items.map((s) => s.item.name).join('、')}</div></div>
+      <button type="button" class="link" data-basket-clear>清除</button>
+      <button type="button" class="btn-primary" data-basket-add>加入${mealName(ctx.mealId)}</button>`,
+  );
+}
+
+function commitSelection(root, body, sh, ctx) {
+  const items = [...ctx.sel.values()];
+  if (!items.length) return;
+  const logs = items.map((s) => addFoodLog({ date: ctx.date, mealId: ctx.mealId, item: s.item }));
+  const now = new Date().toISOString();
+  for (const s of items) {
+    const fav = state.favorites.find((f) => f.id === s.src.id);
+    if (fav) store.put('favorites', { ...fav, lastUsedAt: now });
+  }
+  ctx.sel.clear();
+  ctx.added += logs.length;
+  setSearchHeader(sh, ctx);
+  const kcal = logs.reduce((a, l) => a + l.kcal, 0);
+  const label = logs.length === 1 ? logs[0].name : `${logs.length} 項`;
+  toast(`已加入${mealName(ctx.mealId)}：${label} · ${fmt(kcal)} 大卡`, {
+    label: '復原',
+    onClick: () => logs.forEach((l) => store.remove('foodLogs', l.id)),
+  });
+  ctx.stats = favStats();
+  withFlip(root, () => renderResults(root, ctx));
+  renderBasket(body, ctx);
+}
+
+// 長按打開份量畫面後，放開手指時瀏覽器可能補一個 click 打在新畫面上；把那一下吃掉
+let suppressClickUntil = 0;
+document.addEventListener(
+  'click',
+  (e) => {
+    if (performance.now() < suppressClickUntil) {
+      e.stopPropagation();
+      e.preventDefault();
+      suppressClickUntil = 0;
+    }
+  },
+  true,
+);
+
+/** 標籤：短按選取、長按調整份量；資料庫列與「手動輸入」列 */
+function bindResults(root, body, sh, ctx) {
+  let lp = null;
+  const cancel = () => {
+    if (!lp) return;
+    clearTimeout(lp.t);
+    lp.el.classList.remove('pressing');
+    lp = null;
+  };
+  root.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('.pill');
+    if (!el || e.button > 0) return;
+    el.classList.add('pressing');
+    lp = { el, x: e.clientX, y: e.clientY, fired: false };
+    lp.t = setTimeout(() => {
+      if (!lp) return;
+      lp.fired = true;
+      el.classList.remove('pressing');
+      navigator.vibrate?.(10);
+      document.addEventListener('pointerup', () => (suppressClickUntil = performance.now() + 500), { once: true, capture: true });
+      openPickAmount(el.dataset.key, sh, ctx);
+    }, 450);
+  });
+  root.addEventListener('pointermove', (e) => {
+    if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) cancel();
+  });
+  root.addEventListener('pointerup', () => {
+    if (!lp) return;
+    const { el, fired } = lp;
+    cancel();
+    if (!fired) toggleSel(el.dataset.key, root, body, ctx);
+  });
+  root.addEventListener('pointercancel', cancel);
+  body.addEventListener('scroll', cancel, { passive: true });
+  root.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.pill')) e.preventDefault();
+  });
+  root.addEventListener('click', (e) => {
+    // 鍵盤操作標籤（滑鼠、觸控由上面的 pointer 事件處理）
+    const p = e.target.closest('.pill');
+    if (p) {
+      if (e.detail === 0) toggleSel(p.dataset.key, root, body, ctx);
+      return;
+    }
+    const pick = e.target.closest('[data-pick="db"]');
+    if (pick) {
+      const item = ctx.db[Number(pick.dataset.i)];
+      const grams = item.unitGrams || 100;
+      sh.render((b) => amountScreen(b, sh, ctx, { name: item.name, per100: item.per100, unitGrams: item.unitGrams, grams }));
+      return;
+    }
+    if (e.target.closest('[data-manual-q]')) {
+      setManualOpen(body, ctx, true);
+      body.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  });
+}
+
+/** 長按標籤：份量畫面（選取模式），確定後放進已選 */
+function openPickAmount(key, sh, ctx) {
+  const src = ctx.byKey.get(key);
+  if (!src) return;
+  const cur = ctx.sel.get(key);
+  let a = fromSaved(src);
+  if (cur) a = a.per100 ? { ...a, grams: cur.item.grams } : { ...a, servings: cur.item.servings };
+  sh.render((b) => amountScreen(b, sh, ctx, a, null, { key, src }));
+}
+
+/** 搜尋列旁「手動輸入」展開的表單：填名稱與熱量就能直接加入 */
 function bindQuickManual(body, sh, ctx) {
   const box = body.querySelector('.quick-manual');
   const read = () => ({
@@ -290,6 +527,8 @@ function bindQuickManual(body, sh, ctx) {
     const item = { name: v.name, grams: null, servings: null, kcal: Math.round(n.kcal), protein: round1(n.protein), carb: round1(n.carb), per100: null, base: null };
     const log = addFoodLog({ date: ctx.date, mealId: ctx.mealId, item });
     ctx.added++;
+    ctx.manualOpen = false;
+    ctx.query = '';
     undoableAdded(log);
     sh.render((b) => searchScreen(b, sh, ctx));
   });
@@ -311,19 +550,11 @@ function fromSaved(item) {
   return { name: item.name, base, servings: item.servings || 1, baseGrams: item.grams && !item.servings ? item.grams : null };
 }
 
-function quickAdd(item, ctx, sh) {
-  const a = fromSaved(item);
+/** 常吃／最近吃過 → 用預設份量加入時的紀錄內容 */
+function savedToItem(src) {
+  const a = fromSaved(src);
   const n = a.per100 ? scale(a.per100, a.grams) : computeServings(a.base, a.servings);
-  const log = addFoodLog({
-    date: ctx.date,
-    mealId: ctx.mealId,
-    item: { name: a.name, per100: a.per100, grams: a.per100 ? a.grams : a.baseGrams, servings: a.per100 ? null : a.servings, base: a.base || null, ...n },
-  });
-  const fav = state.favorites.find((f) => f.id === item.id);
-  if (fav) store.put('favorites', { ...fav, lastUsedAt: new Date().toISOString() });
-  ctx.added++;
-  setSearchHeader(sh, ctx);
-  undoableAdded(log);
+  return { name: a.name, per100: a.per100 || null, grams: a.per100 ? a.grams : a.baseGrams, servings: a.per100 ? null : a.servings, base: a.base || null, ...n };
 }
 
 function computeServings(base, servings) {
@@ -334,8 +565,11 @@ function computeServings(base, servings) {
   };
 }
 
-/** 份量畫面：資料庫食物（克數）或以份計的常吃食物（份數） */
-function amountScreen(body, sh, ctx, a, editing) {
+/**
+ * 份量畫面：資料庫食物（克數）或以份計的常吃食物（份數）
+ * pick：從標籤牆長按進來時為 { key, src }，按確定只放進「已選」，不直接加入
+ */
+function amountScreen(body, sh, ctx, a, editing, pick) {
   const byGrams = !!a.per100;
   const value = byGrams ? a.grams : a.servings;
   const chips = byGrams
@@ -366,6 +600,11 @@ function amountScreen(body, sh, ctx, a, editing) {
     };
     const wantFav = body.querySelector('[name=fav]')?.checked;
     syncFavorite(item, wantFav, byGrams ? amount : null);
+    if (pick) {
+      ctx.sel.set(pick.key, { src: pick.src, item });
+      back();
+      return;
+    }
     if (editing) {
       store.put('foodLogs', { ...editing, ...item, mealId: ctx.mealId });
       toast('已儲存');
@@ -379,10 +618,12 @@ function amountScreen(body, sh, ctx, a, editing) {
     back();
   };
 
+  const okLabel = editing ? '儲存' : pick ? '選取' : '加入';
+  const picked = pick && ctx.sel.has(pick.key);
   sh.setHeader({
     title: editing ? '編輯' : '份量',
     left: editing ? { label: '取消', onClick: () => sh.close() } : { label: '‹ 返回', onClick: back },
-    right: { label: editing ? '儲存' : '加入', strong: true, onClick: save },
+    right: { label: okLabel, strong: true, onClick: save },
   });
 
   setHTML(
@@ -412,8 +653,15 @@ function amountScreen(body, sh, ctx, a, editing) {
         </div>
       </div>
       ${editing ? deleteRow() : ''}
-      <div class="actions"><button type="button" class="btn-primary" data-save>${editing ? '儲存' : '加入'}</button></div>`,
+      <div class="actions">
+        <button type="button" class="btn-primary" data-save>${pick ? (picked ? '更新份量' : '選取這個份量') : okLabel}</button>
+        ${picked ? html`<button type="button" class="btn-secondary" data-unpick>取消選取</button>` : ''}
+      </div>`,
   );
+  body.querySelector('[data-unpick]')?.addEventListener('click', () => {
+    ctx.sel.delete(pick.key);
+    back();
+  });
 
   const input = body.querySelector('[name=amount]');
   const update = () => {
